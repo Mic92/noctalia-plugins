@@ -19,18 +19,21 @@ Plugin ids are `mic92/<directory>`.
 
 ## Install
 
-Add the checkout as a path source in your noctalia config and enable the
+Add the repository as a plugin source in your noctalia config and enable the
 plugins you want:
 
 ```toml
 [[plugins.source]]
 name = "mic92"
-kind = "path"
-location = "~/src/noctalia-plugins"
+kind = "git"
+location = "https://github.com/Mic92/noctalia-plugins"
 
 [plugins]
 enabled = ["mic92/alertmanager", "mic92/ssh-askpass"]
 ```
+
+To hack on a checkout instead, use `kind = "path"` with its directory as
+`location`.
 
 `ssh-askpass` needs its Go stub; see its README or
 `nix build github:Mic92/noctalia-plugins#noctalia-ssh-askpass`.
@@ -40,6 +43,9 @@ enabled = ["mic92/alertmanager", "mic92/ssh-askpass"]
 Scripts are Luau, type-checked in strict mode against the plugin API
 definitions for the noctalia release we target (`nix flake check` runs
 `luau-lsp analyze`). Format with `stylua`.
+
+After changing a `plugin.toml`, run `./update-catalog.py` to refresh
+`catalog.toml`, the index git sources are listed from.
 
 ## License
 

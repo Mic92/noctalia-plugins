@@ -44,6 +44,10 @@
             luau-lsp analyze --definitions=${apiDefinitions} $(find . -name '*.luau')
             touch $out
           '';
+          catalog = pkgs.runCommand "catalog-up-to-date" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 ${self}/update-catalog.py --check
+            touch $out
+          '';
         }
       );
     };
