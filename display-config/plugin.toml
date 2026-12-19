@@ -1,13 +1,13 @@
 id          = "mic92/display-config"
 name        = "Display Config"
-version     = "2.0.0"
+version     = "2.1.0"
 plugin_api  = 32
 author      = "Jörg Thalheim"
 license     = "MIT"
 icon        = "device-desktop"
-description = "Change monitor mode, scale, rotation and layout on niri, with keep/revert safety and kanshi profiles."
+description = "Change monitor mode, scale, rotation and layout via wlr-randr, with keep/revert safety and kanshi profiles."
 tags        = ["Bar", "System", "Display"]
-dependencies = ["niri", "kanshi (optional)", "wdisplays (optional)"]
+dependencies = ["wlr-randr", "kanshi (optional)", "wdisplays (optional)"]
 
 [[setting]]
 key       = "pollInterval"
@@ -42,7 +42,7 @@ default         = ""
 advanced        = true
 visible_when    = { key = "kanshiEnabled", values = ["true"] }
 
-# Polls niri, applies changes, runs the revert countdown, edits kanshi
+# Polls wlr-randr, applies changes, runs the revert countdown, edits kanshi
 # profiles. Publishes everything in noctalia.state "snap".
 [[service]]
 id    = "service"

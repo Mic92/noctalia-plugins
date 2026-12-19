@@ -1,9 +1,10 @@
 # display-config
 
-Change monitor mode, scale, rotation and layout on [niri] from the bar, and
-save layouts as [kanshi] profiles so they come back when you dock.
+Change monitor mode, scale, rotation and layout from the bar, and save
+layouts as [kanshi] profiles so they come back when you dock. Works on any
+compositor that implements wlr-output-management, such as Umbriel, niri or
+sway.
 
-[niri]: https://github.com/YaLTeR/niri
 [kanshi]: https://sr.ht/~emersion/kanshi/
 
 ![display-config panel](https://github.com/Mic92/noctalia-plugins/releases/download/assets/display-config-screenshot.png)
@@ -56,6 +57,6 @@ noctalia msg plugin mic92/display-config:service all keep   # or: revert
 
 ## Requirements
 
-- `niri`
+- [`wlr-randr`](https://gitlab.freedesktop.org/emersion/wlr-randr)
 - `kanshi` + `kanshictl` (optional)
 - `wdisplays` (optional, for 3+ monitors)
