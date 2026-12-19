@@ -1,5 +1,5 @@
 --!strict
--- Owns all display state: polls niri, applies changes, arms the keep/revert
+-- Owns all display state: polls wlr-randr, applies changes, arms the keep/revert
 -- countdown and manages kanshi profiles. Widget and panel only render the
 -- "snap" state and send requests through the "cmd" state key, since entries
 -- cannot call each other.
@@ -47,34 +47,25 @@ local function isInternal(name: string): boolean
   return n:sub(1, 3) == "edp" or n:sub(1, 4) == "lvds" or n:sub(1, 3) == "dsi"
 end
 
--- niri's JSON uses serde variant names; its CLI and kanshi want kebab-case.
-local TRANSFORMS: { [string]: string } = {
-  Normal = "normal",
-  ["90"] = "90",
-  ["180"] = "180",
-  ["270"] = "270",
-  Flipped = "flipped",
-  Flipped90 = "flipped-90",
-  Flipped180 = "flipped-180",
-  Flipped270 = "flipped-270",
-}
+local function modeKey(m: any): string
+  return `{m.width}x{m.height}@{fmtNum(m.refresh)}`
+end
 
 local function normalize(json: any): { Output }
   local list: { Output } = {}
-  for name, o in json do
+  for _, o in json do
     local modes: { Mode } = {}
     local current = ""
-    for i, m in o.modes or {} do
+    for _, m in o.modes or {} do
       local mode: Mode = {
-        key = `{m.width}x{m.height}@{fmtNum(m.refresh_rate / 1000)}`,
+        key = modeKey(m),
         width = m.width,
         height = m.height,
-        refresh = m.refresh_rate / 1000,
-        preferred = m.is_preferred == true,
+        refresh = m.refresh,
+        preferred = m.preferred == true,
       }
       table.insert(modes, mode)
-      -- current_mode indexes the unsorted list.
-      if o.current_mode == i - 1 then
+      if m.current == true then
         current = mode.key
       end
     end
@@ -84,19 +75,20 @@ local function normalize(json: any): { Output }
       end
       return a.refresh > b.refresh
     end)
-    local logical = o.logical
+    -- Disabled outputs report neither position nor scale.
+    local pos = if type(o.position) == "table" then o.position else { x = 0, y = 0 }
     table.insert(list, {
-      name = name,
-      make = o.make or "",
-      model = o.model or "",
+      name = o.name,
+      make = if type(o.make) == "string" then o.make else "",
+      model = if type(o.model) == "string" then o.model else "",
       serial = if type(o.serial) == "string" then o.serial else "",
-      enabled = current ~= "" and logical ~= nil,
+      enabled = o.enabled == true,
       mode = current,
       modes = modes,
-      scale = if logical then logical.scale else 1,
-      x = if logical then logical.x else 0,
-      y = if logical then logical.y else 0,
-      transform = if logical then TRANSFORMS[tostring(logical.transform)] or "normal" else "normal",
+      scale = if type(o.scale) == "number" then o.scale else 1,
+      x = pos.x,
+      y = pos.y,
+      transform = if type(o.transform) == "string" then o.transform else "normal",
     })
   end
   table.sort(list, function(a: Output, b: Output): boolean
@@ -114,7 +106,7 @@ local function findOutput(name: string): Output?
   return nil
 end
 
--- Logical (post-scale, post-rotation) size, which is what niri positions in.
+-- Logical (post-scale, post-rotation) size, which is what outputs are positioned in.
 local function logicalSize(o: Output): (number, number)
   local m: Mode? = nil
   for _, c in o.modes do
@@ -323,7 +315,7 @@ local function kanshiDelete(name: string)
 end
 
 ---------------------------------------------------------------------------
--- niri
+-- wlr-randr
 
 local fetch: () -> ()
 
@@ -365,10 +357,10 @@ fetch = function()
   end
   fetching = true
   nextPoll = os.time() + noctalia.getConfig("pollInterval")
-  local started = noctalia.runAsync({ "niri", "msg", "-j", "outputs" }, function(res: CommandResult)
+  local started = noctalia.runAsync({ "wlr-randr", "--json" }, function(res: CommandResult)
     if res.exitCode ~= 0 then
       local msg = noctalia.string.trim(res.stderr)
-      finishFetch(nil, if msg ~= "" then msg else `niri exited {res.exitCode}`)
+      finishFetch(nil, if msg ~= "" then msg else `wlr-randr exited {res.exitCode}`)
       return
     end
     local json: any, err = noctalia.json.decode(res.stdout)
@@ -379,11 +371,11 @@ fetch = function()
     finishFetch(normalize(json), nil)
   end, 5000)
   if not started then
-    finishFetch(nil, "cannot start niri")
+    finishFetch(nil, "cannot start wlr-randr")
   end
 end
 
--- Commands run one at a time so `on` lands before `position` etc.
+-- Commands run one at a time so a later change never races an earlier one.
 local function runQueue()
   if busy then
     return
@@ -405,22 +397,43 @@ local function runQueue()
   end, 10000)
 end
 
-local function niri(name: string, ...: string)
-  table.insert(queue, { "niri", "msg", "output", name, ... })
-end
+-- One wlr-randr call is one atomic configuration, so a batch never passes
+-- through a zero-screen state and is rejected as a whole if any part is bad.
+type Change = { enabled: boolean?, mode: string?, scale: number?, transform: string?, x: number?, y: number? }
 
-local function enqueueSaved(s: Saved)
-  if not s.enabled then
-    niri(s.name, "off")
-    return
+type Changes = { { name: string, change: Change } }
+
+local function apply(changes: Changes)
+  local argv = { "wlr-randr" }
+  for _, c in changes do
+    local ch = c.change
+    table.insert(argv, "--output")
+    table.insert(argv, c.name)
+    if ch.enabled == false then
+      table.insert(argv, "--off")
+      continue
+    end
+    if ch.enabled == true then
+      table.insert(argv, "--on")
+    end
+    if ch.mode ~= nil and ch.mode ~= "" then
+      table.insert(argv, "--mode")
+      table.insert(argv, ch.mode .. "Hz")
+    end
+    if ch.scale ~= nil then
+      table.insert(argv, "--scale")
+      table.insert(argv, fmtNum(ch.scale))
+    end
+    if ch.transform ~= nil then
+      table.insert(argv, "--transform")
+      table.insert(argv, ch.transform)
+    end
+    if ch.x ~= nil and ch.y ~= nil then
+      table.insert(argv, "--pos")
+      table.insert(argv, `{ch.x},{ch.y}`)
+    end
   end
-  niri(s.name, "on")
-  if s.mode ~= "" then
-    niri(s.name, "mode", s.mode)
-  end
-  niri(s.name, "scale", fmtNum(s.scale))
-  niri(s.name, "transform", s.transform)
-  niri(s.name, "position", "set", "--", tostring(s.x), tostring(s.y))
+  table.insert(queue, argv)
 end
 
 local function takeSnapshot(): { Saved }
@@ -464,17 +477,14 @@ local function revert()
   if saved == nil then
     return
   end
-  for _, s in saved do
-    -- Light outputs first so we never pass through a zero-screen state.
-    if s.enabled then
-      enqueueSaved(s)
-    end
+  local changes: Changes = {}
+  for _, o in saved do
+    table.insert(changes, {
+      name = o.name,
+      change = { enabled = o.enabled, mode = o.mode, scale = o.scale, transform = o.transform, x = o.x, y = o.y },
+    })
   end
-  for _, s in saved do
-    if not s.enabled then
-      enqueueSaved(s)
-    end
-  end
+  apply(changes)
   runQueue()
   noctalia.notify(noctalia.tr("toast.reverted"), noctalia.tr("toast.reverted-body"))
 end
@@ -485,22 +495,17 @@ local function setOutput(name: string, opts: any)
     return
   end
   armRevert()
-  if opts.enabled == false then
-    niri(name, "off")
-  else
-    if opts.enabled == true then
-      niri(name, "on")
-    end
-    if type(opts.mode) == "string" then
-      niri(name, "mode", opts.mode)
-    end
-    if type(opts.scale) == "number" then
-      niri(name, "scale", fmtNum(opts.scale))
-    end
-    if type(opts.transform) == "string" then
-      niri(name, "transform", opts.transform)
-    end
-  end
+  apply({
+    {
+      name = name,
+      change = {
+        enabled = if type(opts.enabled) == "boolean" then opts.enabled else nil,
+        mode = if type(opts.mode) == "string" then opts.mode else nil,
+        scale = if type(opts.scale) == "number" then opts.scale else nil,
+        transform = if type(opts.transform) == "string" then opts.transform else nil,
+      },
+    },
+  })
   runQueue()
 end
 
@@ -525,9 +530,12 @@ local function arrange(kind: string)
   end
   local aw, ah = logicalSize(a)
   local bw, bh = logicalSize(b)
+  local changes: Changes = {}
   local function place(o: Output, x: number, y: number)
-    niri(o.name, "on")
-    niri(o.name, "position", "set", "--", tostring(x), tostring(y))
+    table.insert(changes, { name = o.name, change = { enabled = true, x = x, y = y } })
+  end
+  local function off(o: Output)
+    table.insert(changes, { name = o.name, change = { enabled = false } })
   end
   if kind == "extend-right" then
     place(a, 0, 0)
@@ -543,14 +551,15 @@ local function arrange(kind: string)
     place(b, math.max(0, math.round((aw - bw) / 2)), ah)
   elseif kind == "external-only" then
     place(b, 0, 0)
-    niri(a.name, "off")
+    off(a)
   elseif kind == "internal-only" then
     place(a, 0, 0)
-    niri(b.name, "off")
+    off(b)
   else
     noctalia.log("display-config: unknown arrangement " .. kind)
     return
   end
+  apply(changes)
   armRevert()
   runQueue()
 end
